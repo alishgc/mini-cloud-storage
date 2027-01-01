@@ -1,10 +1,12 @@
 const pool = require("../config/db");
 const crypto = require("crypto");
-
 const s3 = require("../config/storage");
 
-const { PutObjectCommand, DeleteObjectCommand } =
-    require("@aws-sdk/client-s3");
+const {
+    PutObjectCommand,
+    GetObjectCommand,
+    DeleteObjectCommand
+} = require("@aws-sdk/client-s3");
 
 
 const fileUpload = async (req, res) => {
@@ -80,6 +82,7 @@ const getFiles = async (req, res) => {
 };
 
 
+
 const getFile = async (req, res) => {
 
     const { id } = req.params;
@@ -100,18 +103,6 @@ const getFile = async (req, res) => {
 
     const file = result.rows[0];
 
-    const filePath = path.resolve(
-        path.join("uploads", file.stored_name)
-    );
-
-    try {
-        await fs.access(filePath);
-    } catch (error) {
-        return res.status(404).json({
-            message: "File is missing from storage"
-        });
-    }
-
     res.json({
         file: {
             id: file.id,
@@ -124,81 +115,91 @@ const getFile = async (req, res) => {
 };
 
 
+
 const deleteFile = async (req, res) => {
-    const { id } = req.params;
 
-
-    const result = await pool.query(`
-            SELECT stored_name
-            FROM files
-            WHERE id = $1 AND user_id = $2
-            `, [id, req.user.userId]
-        );
-
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: "File not found"
-            });
-        }
-
-        const storedName = result.rows[0].stored_name;
-        const filePath = path.resolve(
-            path.join("uploads", storedName)
-        );
-
-        try {
-            await fs.unlink(filePath);
-        } catch (error) {
-            if (error.code !== "ENOENT") {
-                throw error;
-            }
-        }
-
-        await pool.query(
-            `DELETE FROM files
-            WHERE id = $1
-            AND user_id = $2`,
-            [id, req.user.userId]
-        );
-
-        res.json({
-            message: "File deleted successfully"
-        });
-
-};
-
-const downloadFile = async (req, res) => {
     const { id } = req.params;
 
     const result = await pool.query(
-        `SELECT original_name, stored_name
-        FROM files
-        WHERE id = $1
-        AND user_id = $2`,
+        `SELECT stored_name
+         FROM files
+         WHERE id = $1
+         AND user_id = $2`,
         [id, req.user.userId]
+    );
+
+    if (result.rows.length === 0) {
+        return res.status(404).json({
+            message: "File not found"
+        });
+    }
+
+    const storedName = result.rows[0].stored_name;
+
+    // Delete the actual object from Neon
+    await s3.send(
+        new DeleteObjectCommand({
+            Bucket: process.env.S3_BUCKET,
+            Key: storedName
+        })
+    );
+
+    // Delete its metadata from PostgreSQL
+    await pool.query(
+        `DELETE FROM files
+         WHERE id = $1
+         AND user_id = $2`,
+        [id, req.user.userId]
+    );
+
+    res.json({
+        message: "File deleted successfully"
+    });
+};
+
+const downloadFile = async (req, res) => {
+
+    const { id } = req.params;
+
+    const result = await pool.query(
+        `SELECT original_name, stored_name, mime_type, size
+         FROM files
+         WHERE id = $1
+         AND user_id = $2`,
+        [id, req.user.userId]
+    );
+
+    if (result.rows.length === 0) {
+        return res.status(404).json({
+            message: "File not found"
+        });
+    }
+
+    const file = result.rows[0];
+
+    try {
+        const object = await s3.send(
+            new GetObjectCommand({
+                Bucket: process.env.S3_BUCKET,
+                Key: file.stored_name
+            })
         );
 
-        if (result.rows.length === 0) {
-            return res.status(404).json({
-                message: "File not found"
-            });
-        }
+        res.attachment(file.original_name);
+        res.type(file.mime_type);
 
-        const file = result.rows[0];
+        object.Body.pipe(res);
 
-        const filePath = path.resolve(
-            path.join("uploads", file.stored_name)
-        );
+    } catch (error) {
 
-        try {
-            await fs.access(filePath);
-        } catch (error) {
+        if (error.name === "NoSuchKey" || error.name === "NotFound") {
             return res.status(404).json({
                 message: "File is missing from storage"
             });
         }
 
-        res.download(filePath, file.original_name);
+        throw error;
+    }
 };
 
 const renameFile = async (req, res) => {
