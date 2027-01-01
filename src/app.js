@@ -2,12 +2,17 @@
 const express = require("express");
 const cors = require("cors");
 
+const path = require("path");
+
+const app = express();
+// Serve frontend
+app.use(express.static(path.join(__dirname, "../public")));
+
 const healthRoutes = require("./routes/health.routes");
 const fileRoutes = require("./routes/file.routes");
 const authRoutes = require("./routes/auth.routes");
 const errorHandler = require("./middleware/error.middleware");
 
-const app = express();
 
 app.use(cors({
     origin: [
