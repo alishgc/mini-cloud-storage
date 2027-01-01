@@ -5,7 +5,7 @@ const uploadSingleFile = (req, res, next) => {
         if (error) {
             if (error.code === "LIMIT_FILE_SIZE") {
                 return res.status(400).json({
-                    message: "File size must not exceed 5 MB"
+                    message: "File size must not exceed 2 MB"
                 });
             }
 

@@ -1,9 +1,13 @@
 const pool = require("../config/db");
-const path = require("path");
+const crypto = require("crypto");
 
-const fs = require("fs/promises");
+const s3 = require("../config/storage");
 
-const fileUpload =  async (req, res) => {
+const { PutObjectCommand, DeleteObjectCommand } =
+    require("@aws-sdk/client-s3");
+
+
+const fileUpload = async (req, res) => {
 
     if (!req.file) {
         return res.status(400).json({
@@ -11,15 +15,31 @@ const fileUpload =  async (req, res) => {
         });
     }
 
-    const { originalname, filename, mimetype, size, path: filePath } = req.file;
+    const { originalname, mimetype, size, buffer } = req.file;
     const userId = req.user.userId;
 
+    const storedName = crypto.randomUUID();
+
     try {
-        const result = await pool.query(
-            `INSERT INTO files (user_id, original_name, stored_name, mime_type, size)
-            VALUES ($1, $2, $3, $4, $5)
-            RETURNING *`, [userId, originalname, filename, mimetype, size]
+        // Upload actual file to Neon Object Storage
+        await s3.send(
+            new PutObjectCommand({
+                Bucket: process.env.S3_BUCKET,
+                Key: storedName,
+                Body: buffer,
+                ContentType: mimetype
+            })
         );
+
+        // Save file information in PostgreSQL
+        const result = await pool.query(
+            `INSERT INTO files
+            (user_id, original_name, stored_name, mime_type, size)
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING *`,
+            [userId, originalname, storedName, mimetype, size]
+        );
+
         res.status(201).json({
             message: "File uploaded successfully",
             file: result.rows[0]
@@ -27,15 +47,22 @@ const fileUpload =  async (req, res) => {
 
     } catch (error) {
 
+        // Remove uploaded object if database insertion fails
         try {
-            await fs.unlink(filePath);
+            await s3.send(
+                new DeleteObjectCommand({
+                    Bucket: process.env.S3_BUCKET,
+                    Key: storedName
+                })
+            );
         } catch (deleteError) {
-            console.error("Failed to delete orphaned file:", deleteError.message);
+            console.error("Failed to delete orphaned object:", deleteError.message);
         }
 
         throw error;
     }
 };
+
 
 
 const getFiles = async (req, res) => {
